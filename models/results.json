@@ -1,0 +1,82 @@
+{
+  "FetchPick_90_10": {
+    "epoch_100": {
+      "reached_50": 0.34,
+      "held_50": 0.34,
+      "reached_100": 0.55,
+      "held_100": 0.55
+    }
+  },
+  "FetchPick_expert": {
+    "epoch_100": {
+      "reached_50": 1.0,
+      "held_50": 0.91,
+      "reached_100": 1.0,
+      "held_100": 0.9
+    }
+  },
+  "FetchPick_random": {
+    "epoch_100": {
+      "reached_50": 0.08,
+      "held_50": 0.08,
+      "reached_100": 0.08,
+      "held_100": 0.08
+    }
+  },
+  "FetchPush_90_10": {
+    "epoch_100": {
+      "reached_50": 0.23,
+      "held_50": 0.23,
+      "reached_100": 0.34,
+      "held_100": 0.33
+    }
+  },
+  "FetchPush_expert": {
+    "epoch_100": {
+      "reached_50": 0.95,
+      "held_50": 0.95,
+      "reached_100": 0.95,
+      "held_100": 0.95
+    }
+  },
+  "FetchPush_random": {
+    "epoch_100": {
+      "reached_50": 0.09,
+      "held_50": 0.09,
+      "reached_100": 0.09,
+      "held_100": 0.09
+    }
+  },
+  "FetchReach_expert": {
+    "epoch_100": {
+      "reached_50": 1.0,
+      "held_50": 1.0,
+      "reached_100": 1.0,
+      "held_100": 1.0
+    }
+  },
+  "FetchSlide_90_10": {
+    "epoch_100": {
+      "reached_50": 0.0,
+      "held_50": 0.0,
+      "reached_100": 0.0,
+      "held_100": 0.0
+    }
+  },
+  "FetchSlide_expert": {
+    "epoch_100": {
+      "reached_50": 0.03,
+      "held_50": 0.01,
+      "reached_100": 0.03,
+      "held_100": 0.01
+    }
+  },
+  "FetchSlide_random": {
+    "epoch_100": {
+      "reached_50": 0.0,
+      "held_50": 0.0,
+      "reached_100": 0.0,
+      "held_100": 0.0
+    }
+  }
+}

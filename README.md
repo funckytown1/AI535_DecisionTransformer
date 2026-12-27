@@ -39,6 +39,25 @@ This trains ten models into `runs/`: Reach on expert data, and Push, Pick and Sl
 python -m src.main.app --task Push --mix expert
 ```
 
+# Trained models
+
+The ten trained models are in `models/`, about 3 MB each, so you can evaluate them without the data or any training:
+
+```
+python -m src.main.evaluate --runs-dir models
+```
+
+Success rates over 100 episodes of 50 steps:
+
+| Task | Expert | 90% random / 10% expert | Random |
+|---|---|---|---|
+| Reach | 100% | not trained | not trained |
+| Push | 95% | 23% | 9% |
+| Pick and place | 100% | 34% | 8% |
+| Slide | 3% | 0% | 0% |
+
+Each model's folder has its weights in `epoch_100/` and its loss history in `metrics.json`. `models/results.json` has the full results, and the command above overwrites it. These models were trained in 2026 with the code in this repo. They are not the ones from the 2023 class report.
+
 # Evaluation
 
 ```
