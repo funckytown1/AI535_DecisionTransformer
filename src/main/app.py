@@ -1,125 +1,130 @@
-import pickle
+"""Train Decision Transformers on the Fetch tasks. Trains all ten models by default."""
 import argparse
-import numpy as np
-import pyarrow as pa
 import json
-import datasets
 import os
-from datetime import datetime
-from transformers import Trainer, TrainingArguments
-from .data_collator import DecisionTransformerGymDataCollator
-from .model_assembler import TrainableDT
-from transformers import DecisionTransformerConfig
+import shutil
+import time
 
-def parseargs():
-    parser = argparse.ArgumentParser(description="Decision Transformer for Robotic Control")
-    parser.add_argument('-e', '--environment', type=str, required=True, dest='environment', help="Which environment to train. Options are [Pick, Push, Reach, Slide]")
-    parser.add_argument('-t', '--train', type=bool, required=True, dest='train', help="Wether to train a new model and save it, or just perform inference")
-    parser.add_argument('--model_type', dest='model_type', type=str, required=True, help = "Which type of model we're training - Expert, Split, or Random")
-    parser.add_argument('--split', type=float, required=True, dest='split', help="What percentage of the dataset should be random, given as percentile (0.xx)")
-    return parser.parse_args()
+import torch
+from transformers import DecisionTransformerConfig, DecisionTransformerModel
 
+from .data import MAX_TIMESTEP, TASKS, BatchSampler, load_dataset, save_stats
 
-def load_pickle(path: str) -> datasets.Dataset:
-    objects = []
-    with open(path, 'rb') as pickled_data:
-        while True:
-            try:
-                objects.append(pickle.load(pickled_data))
-            except EOFError:
-                break
-
-    # TODO - Handle funky shape logic in collator for other datasts
-    for key in objects[0].keys():
-        objects[0][key] = np.asarray(objects[0][key], dtype='float32')
-
-    ds = datasets.Dataset.from_dict(objects[0])
-    return ds
+# Share of trajectories that come from the random policy.
+MIXES = {"expert": 0.0, "90_10": 0.9, "random": 1.0}
+# The random Reach data from 2023 is no longer available in full, so by default
+# Reach is only trained on expert data.
+DEFAULT_RUNS = [("Reach", "expert")] + [
+    (task, mix) for task in ("Push", "Pick", "Slide") for mix in MIXES
+]
 
 
-
-def dataloader(path: str, p: float, args: argparse.Namespace) -> datasets.Dataset:
-    ds_expert = load_pickle(os.path.join('dataset/expert', path))
-    ds_random = load_pickle(os.path.join('dataset/random', path))
-
-    ds = datasets.interleave_datasets([ds_random, ds_expert], [p, (1.0-p)], stopping_strategy='first_exhausted')
-
-    print(ds.column_names)
-    if args.environment == 'FetchReach':
-        col_name = ['observations', 'achieved_goal', 'goal', 'actions']
-    else: 
-        col_name = ['observations', 'actions', 'goal', 'achieved_goal']
-    for old, new in zip(ds.column_names, col_name):
-        ds = ds.rename_column(old, new)
-
-    goals = np.asarray(ds['goal'])
-    # goals = np.hstack((goals, goals[:, -1:, :]))
-
-    # Drop the last obvervation to enforce dimensions
-    # This is possibly very very bad
-
-    states = np.asarray(ds['observations'])[:, :-1, :]
-    ach_goal = np.asarray(ds['achieved_goal'])[:, :-1, :]
+def add_training_args(parser):
+    parser.add_argument("--dataset-dir", default="dataset")
+    parser.add_argument("--output-dir", default="runs")
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--save-every", type=int, default=10, help="Epochs between checkpoints")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 
 
-    rewards = -1 * np.linalg.norm((ach_goal - goals), axis=2, ord=2)
-    dones = np.where(rewards < 0.05, 1, 0)
-    # Achieved Goal:  40000 x 50 x 3
-    # Observations:   40000 x 50 x 24
+def make_optimizer(model, total_steps):
+    # As in the HuggingFace Trainer: no weight decay on biases and layer norms.
+    decay = [p for p in model.parameters() if p.dim() > 1]
+    no_decay = [p for p in model.parameters() if p.dim() <= 1]
+    optimizer = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": 1e-4}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=1e-4,
+    )
+    warmup = max(1, int(0.1 * total_steps))
 
-    states = np.concatenate([states, ach_goal, goals], axis=2)
-    
+    def scale(step):
+        if step < warmup:
+            return step / warmup
+        return max(0.0, (total_steps - step) / max(1, total_steps - warmup))
 
-    ds = ds.add_column('rewards', rewards.tolist())
-    ds = ds.add_column('dones', dones.tolist())
-    ds = ds.remove_columns('observations')
-    ds = ds.add_column('observations', states.tolist())
-     # TODO - Calculate target return
-    avg_target_return = np.mean(np.sum(rewards, axis=1), axis=0)
-    print(f"Average Target Return: {avg_target_return}")
-    print(f"Action Shape: {np.asarray(ds['actions']).shape}")
-    return ds
+    return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, scale)
+
+
+def train(task, mix, args):
+    """Train one model. Returns False if it was already finished."""
+    run_dir = os.path.join(args.output_dir, f"Fetch{task}_{mix}")
+    metrics_path = os.path.join(run_dir, "metrics.json")
+    if os.path.exists(metrics_path):
+        print(f"{run_dir} is already trained, skipping. Delete the folder to train it again.")
+        return False
+    if os.path.exists(run_dir):
+        shutil.rmtree(run_dir)  # Left over from an interrupted run.
+
+    torch.manual_seed(args.seed)
+    data, stats = load_dataset(args.dataset_dir, task, MIXES[mix], args.seed)
+    stats.update(mix=mix, seed=args.seed)
+    sampler = BatchSampler(data, args.device, args.seed)
+
+    config = DecisionTransformerConfig(
+        state_dim=data["states"].shape[2],
+        act_dim=data["actions"].shape[2],
+        max_ep_len=MAX_TIMESTEP + 1,
+        n_layer=3,
+        n_head=1,
+    )
+    model = DecisionTransformerModel(config).to(args.device).train()
+
+    steps_per_epoch = -(-sampler.n_trajectories // args.batch_size)
+    total_steps = steps_per_epoch * args.epochs
+    optimizer, scheduler = make_optimizer(model, total_steps)
+    print(
+        f"Fetch{task} {mix}: {sampler.n_trajectories} trajectories, "
+        f"{total_steps} steps on {args.device}"
+    )
+
+    history, started = [], time.time()
+    for epoch in range(1, args.epochs + 1):
+        epoch_loss = torch.zeros((), device=args.device)
+        for _ in range(steps_per_epoch):
+            batch = sampler.sample(args.batch_size)
+            predicted = model(**batch, rewards=None, return_dict=False)[1]
+            real = batch["attention_mask"].bool()
+            loss = torch.mean((predicted[real] - batch["actions"][real]) ** 2)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 0.25)
+            optimizer.step()
+            scheduler.step()
+            epoch_loss += loss.detach()
+
+        history.append({"epoch": epoch, "loss": epoch_loss.item() / steps_per_epoch})
+        if epoch % args.save_every == 0 or epoch == args.epochs:
+            folder = os.path.join(run_dir, f"epoch_{epoch:03d}")
+            model.save_pretrained(folder)
+            save_stats(stats, folder)
+            minutes = (time.time() - started) / 60
+            print(f"  epoch {epoch}/{args.epochs}  loss {history[-1]['loss']:.4f}  {minutes:.1f} min")
+
+    with open(metrics_path, "w") as file:
+        json.dump({**stats, "seconds": time.time() - started, "history": history}, file, indent=2)
+    return True
+
 
 def main():
-    args = parseargs()
-    path = f'{args.environment}/buffer.pkl'
-    ds = dataloader(path, args.split, args)
-    collator = DecisionTransformerGymDataCollator(ds, args.model_type == 'FetchReach')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", choices=TASKS, help="Train only this task")
+    parser.add_argument("--mix", choices=list(MIXES), help="Train only on this data mix")
+    add_training_args(parser)
+    args = parser.parse_args()
 
-    # TODO - manually adjust state dim, act_dim
-    config = DecisionTransformerConfig(state_dim=collator.state_dim, act_dim=collator.act_dim, n_layer=2, n_head=4)
-    model = TrainableDT(config)
-
-
-    dtime = datetime.now().strftime("%d:%m:%Y_%H:%M:%S")
-    
-    training_args = TrainingArguments(
-        output_dir=f"{dtime}_{args.environment}_output/",
-        remove_unused_columns=False,
-        num_train_epochs=100,
-        per_device_train_batch_size=64,
-        learning_rate=1e-4,
-        weight_decay=1e-4,
-        warmup_ratio=0.1,
-        optim="adamw_torch",
-        max_grad_norm=0.25,
-    )
-
-    training_args = training_args.set_save(strategy='epoch')
-
-    trainer = Trainer(
-        model=model,
-        args=training_args,
-        train_dataset=ds,
-        data_collator=collator,
-    )
-
-    trainer.train()
-    trainer.save_model(f"{dtime}_{args.environment}_{args.model_type}.pt")
-
-    with open(f'{dtime}_{args.environment}_{args.model_type}_metrics.json', 'w') as file:
-        file.write(json.dumps(trainer.state.log_history))
+    if args.task and args.mix:
+        runs = [(args.task, args.mix)]
+    else:
+        runs = [
+            (task, mix)
+            for task, mix in DEFAULT_RUNS
+            if args.task in (None, task) and args.mix in (None, mix)
+        ]
+    for task, mix in runs:
+        train(task, mix, args)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

@@ -1,2 +1,4 @@
 dataset/*
 output/*
+runs/
+__pycache__/
