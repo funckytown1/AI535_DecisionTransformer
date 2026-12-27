@@ -1,0 +1,7 @@
+# Install PyTorch first; see the README.
+numpy==2.5.5
+transformers==4.57.6
+gymnasium==1.4.0
+gymnasium-robotics==1.4.3
+mujoco==4.2.0
+imageio[ffmpeg]
