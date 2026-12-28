@@ -8,7 +8,7 @@ import time
 import torch
 from transformers import DecisionTransformerConfig, DecisionTransformerModel
 
-from .data import MAX_TIMESTEP, TASKS, BatchSampler, load_dataset, save_stats
+from .data import MAX_TIMESTEP, TASKS, BatchSampler, load_dataset, load_stats, save_stats
 
 # Share of trajectories that come from the random policy.
 MIXES = {"expert": 0.0, "90_10": 0.9, "random": 1.0}
@@ -26,6 +26,7 @@ def add_training_args(parser):
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--save-every", type=int, default=10, help="Epochs between checkpoints")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--start-from", help="Checkpoint folder of a model to train further")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -58,18 +59,25 @@ def train(task, mix, args):
         shutil.rmtree(run_dir)  # Left over from an interrupted run.
 
     torch.manual_seed(args.seed)
-    data, stats = load_dataset(args.dataset_dir, task, MIXES[mix], args.seed)
+    # A model that is trained further needs its inputs scaled the way it learned them.
+    scaling = load_stats(args.start_from) if args.start_from else None
+    data, stats = load_dataset(args.dataset_dir, task, MIXES[mix], args.seed, scaling)
     stats.update(mix=mix, seed=args.seed)
+    if args.start_from:
+        stats["started_from"] = args.start_from
     sampler = BatchSampler(data, args.device, args.seed)
 
-    config = DecisionTransformerConfig(
-        state_dim=data["states"].shape[2],
-        act_dim=data["actions"].shape[2],
-        max_ep_len=MAX_TIMESTEP + 1,
-        n_layer=3,
-        n_head=1,
-    )
-    model = DecisionTransformerModel(config).to(args.device).train()
+    if args.start_from:
+        model = DecisionTransformerModel.from_pretrained(args.start_from)
+    else:
+        model = DecisionTransformerModel(DecisionTransformerConfig(
+            state_dim=data["states"].shape[2],
+            act_dim=data["actions"].shape[2],
+            max_ep_len=MAX_TIMESTEP + 1,
+            n_layer=3,
+            n_head=1,
+        ))
+    model.to(args.device).train()
 
     steps_per_epoch = -(-sampler.n_trajectories // args.batch_size)
     total_steps = steps_per_epoch * args.epochs

@@ -71,6 +71,14 @@
       "held_100": 0.01
     }
   },
+  "FetchSlide_improved": {
+    "epoch_211": {
+      "reached_50": 0.44,
+      "held_50": 0.33,
+      "reached_100": 0.44,
+      "held_100": 0.28
+    }
+  },
   "FetchSlide_random": {
     "epoch_100": {
       "reached_50": 0.0,

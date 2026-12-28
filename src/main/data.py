@@ -15,6 +15,7 @@ PAD_ACTION = -10.0
 # on a table) are zeroed. Dividing by their tiny std would turn a sub-millimetre
 # difference between simulator versions into a huge input.
 MIN_STD = 3e-4
+BUFFER_KEYS = {"observations": "o", "achieved_goal": "ag", "goal": "g", "actions": "u"}
 
 
 class _ArrayUnpickler(pickle.Unpickler):
@@ -40,8 +41,14 @@ def load_buffer(source):
             return load_buffer(file)
     raw = _ArrayUnpickler(source).load()
     # Look the arrays up by name: their order differs between copies of the data.
-    names = {"observations": "o", "achieved_goal": "ag", "goal": "g", "actions": "u"}
-    return {name: np.asarray(raw[key], dtype=np.float32) for name, key in names.items()}
+    return {name: np.asarray(raw[key], dtype=np.float32) for name, key in BUFFER_KEYS.items()}
+
+
+def save_buffer(buffer, path):
+    """Save a buffer in the format that load_buffer reads."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as file:
+        pickle.dump({key: buffer[name] for name, key in BUFFER_KEYS.items()}, file, protocol=4)
 
 
 def mixing_order(n_random, n_expert, p_random, rng):
@@ -58,8 +65,12 @@ def mixing_order(n_random, n_expert, p_random, rng):
     return picks[:end], np.where(picks, random_index, expert_index)[:end]
 
 
-def load_dataset(dataset_dir, task, p_random, seed=0):
-    """Build states, actions and returns-to-go for one task and data mix."""
+def load_dataset(dataset_dir, task, p_random, seed=0, scaling=None):
+    """Build states, actions and returns-to-go for one task and data mix.
+
+    States are scaled by their own mean and std, or by those in scaling (the
+    stats of another model) if given.
+    """
     parts = {}
     for kind, share in (("random", p_random), ("expert", 1.0 - p_random)):
         if share > 0:
@@ -98,6 +109,8 @@ def load_dataset(dataset_dir, task, p_random, seed=0):
         "state_std": flat.std(axis=0).tolist(),
         "target_return": float(returns_to_go[:, 0].mean()),
     }
+    if scaling:
+        stats.update({key: scaling[key] for key in ("state_mean", "state_std")})
     return {
         "states": normalize(states, stats).astype(np.float32),
         "actions": data["actions"],
@@ -109,6 +122,13 @@ def normalize(states, stats):
     mean, std = np.array(stats["state_mean"]), np.array(stats["state_std"])
     varies = std >= MIN_STD
     return np.where(varies, (states - mean) / np.where(varies, std, 1.0), 0.0)
+
+
+def goal_distances(buffer):
+    """Distance to the goal after every action, [trajectory, step]."""
+    steps = buffer["actions"].shape[1]
+    achieved = buffer["achieved_goal"][:, 1:steps + 1].astype(np.float64)
+    return np.linalg.norm(achieved - buffer["goal"][:, :1], axis=2)
 
 
 def save_stats(stats, folder):
