@@ -62,7 +62,7 @@ Each model's folder has its weights in `epoch_100/` and its loss history in `met
 
 # Extension: improving Slide
 
-Slide was the one task the group project never solved. This is a later extension of that work, from 2026. Only 6,228 of the 40,000 expert runs (about 16%) ever reach the goal, so the original model mostly learned from misses.
+Slide was the one task the group project never solved. Nathan Funckes extended the work on his own in 2026 to improve it. Only 6,228 of the 40,000 expert runs (about 16%) ever reach the goal, so the original model mostly learned from misses.
 
 1. **Better examples:** train only on the expert runs that reach the goal.
 2. **Practice:** let that model practice in the simulator, keep the runs where the puck is at the goal at the end, and add them to the 1,873 expert runs that end there. Train a new model on the result and repeat. Three rounds gave 17,008 good runs out of 120,600.

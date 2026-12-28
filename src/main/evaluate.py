@@ -127,7 +127,9 @@ def main():
     print("Success rate of the final model: reached the goal at any point (still there at the end)")
     for run_dir in map(os.path.dirname, metrics):
         name = os.path.basename(run_dir)
-        folders = sorted(glob.glob(os.path.join(run_dir, "epoch_*")))
+        folders = sorted(
+            glob.glob(os.path.join(run_dir, "epoch_*")), key=lambda f: int(f.rsplit("_", 1)[1])
+        )
         envs = make_envs(load_stats(folders[-1])["task"], args.episodes, args.steps)
         results[name] = {}
         for folder in folders:
